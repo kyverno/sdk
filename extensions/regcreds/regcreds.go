@@ -19,7 +19,6 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/google"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"github.com/kyverno/api/api/policies.kyverno.io/v1alpha1"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	corev1listers "k8s.io/client-go/listers/core/v1"
@@ -27,7 +26,6 @@ import (
 
 	kauth "github.com/google/go-containerregistry/pkg/authn/kubernetes"
 	corev1 "k8s.io/api/core/v1"
-	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 var (
@@ -51,11 +49,11 @@ var (
 	}
 )
 
-type autoRefreshSecrets struct {
+type autoRefreshSecret struct {
 	lister           corev1listers.SecretLister
 	defaultNamespace string
 	logger           logr.Logger
-	imagePullSecrets []string
+	secretRef        string
 }
 
 // ContextSecretNamespaceLister is optionally implemented by the namespace lister
@@ -66,23 +64,7 @@ type ContextSecretNamespaceLister interface {
 	GetWithContext(context.Context, string) (*corev1.Secret, error)
 }
 
-var _ authn.ContextKeychain = (*autoRefreshSecrets)(nil)
-
-func RemoteOptsFromIvpolCredentials(lister corev1listers.SecretLister, ivpolCreds v1alpha1.Credentials, defaultNamespace string, logger logr.Logger) ([]remote.Option, []name.Option) {
-	providers := make([]string, 0, len(ivpolCreds.Providers))
-	for _, p := range ivpolCreds.Providers {
-		providers = append(providers, string(p))
-	}
-
-	authOpts := remoteOptsFromParams(lister, defaultNamespace, ivpolCreds.Secrets, providers, logger)
-
-	nameOpts := []name.Option{}
-	if ivpolCreds.AllowInsecureRegistry {
-		nameOpts = append(nameOpts, name.Insecure)
-	}
-
-	return authOpts[:], nameOpts
-}
+var _ authn.ContextKeychain = (*autoRefreshSecret)(nil)
 
 func DefaultOpts() [3]remote.Option {
 	remoteOpts := [3]remote.Option{}
@@ -119,25 +101,25 @@ func KeychainsForProviders(credentialProviders ...string) []authn.Keychain {
 // NewSecretsKeychain retains the lister and Secret references, reading their
 // current contents on each credential resolution. Informer-backed listers read
 // from the cache. When a namespace lister implements ContextSecretNamespaceLister,
-// authn.Resolve forwards the request context to its Secret reads. Missing
-// Secrets are skipped; other lookup failures are returned to the caller.
-func NewSecretsKeychain(lister corev1listers.SecretLister, defaultNamespace string, logger logr.Logger, imagePullSecrets ...string) authn.Keychain {
-	return &autoRefreshSecrets{
+// authn.Resolve forwards the request context to its Secret reads. All lookup
+// failures, including a missing Secret, are returned to the caller.
+func NewSecretsKeychain(lister corev1listers.SecretLister, defaultNamespace string, logger logr.Logger, secret string) authn.Keychain {
+	return &autoRefreshSecret{
 		lister:           lister,
 		defaultNamespace: defaultNamespace,
 		logger:           logger,
-		imagePullSecrets: imagePullSecrets,
+		secretRef:        secret,
 	}
 }
 
-func (kc *autoRefreshSecrets) Resolve(resource authn.Resource) (authn.Authenticator, error) {
+func (kc *autoRefreshSecret) Resolve(resource authn.Resource) (authn.Authenticator, error) {
 	return kc.ResolveContext(context.Background(), resource)
 }
 
-func (kc *autoRefreshSecrets) ResolveContext(ctx context.Context, resource authn.Resource) (authn.Authenticator, error) {
-	inner, err := generateKeychainForPullSecrets(ctx, kc.lister, kc.defaultNamespace, kc.logger, kc.imagePullSecrets...)
+func (kc *autoRefreshSecret) ResolveContext(ctx context.Context, resource authn.Resource) (authn.Authenticator, error) {
+	inner, err := generateKeychainForPullSecrets(ctx, kc.lister, kc.defaultNamespace, kc.logger, kc.secretRef)
 	// A cache Get cannot observe ctx. Reject cancellation before using its
-	// credentials or allowing a missing Secret to fall through to another keychain.
+	// credentials.
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -147,59 +129,30 @@ func (kc *autoRefreshSecrets) ResolveContext(ctx context.Context, resource authn
 	return authn.Resolve(ctx, inner, resource)
 }
 
-func remoteOptsFromParams(lister corev1listers.SecretLister, defaultNamespace string, secrets, credentialProviders []string, logger logr.Logger) [3]remote.Option {
-	ret := DefaultOpts()
-
-	kcs := []authn.Keychain{}
-	if len(secrets) > 0 {
-		kc := NewSecretsKeychain(lister, defaultNamespace, logger, secrets...)
-		kcs = append(kcs, kc)
-	}
-
-	if len(credentialProviders) > 0 {
-		regKcs := KeychainsForProviders(credentialProviders...)
-		kcs = append(kcs, regKcs...)
-	}
-
-	if len(kcs) > 0 {
-		multiKc := authn.NewMultiKeychain(kcs...)
-		ret[2] = remote.WithAuthFromKeychain(multiKc)
-	}
-
-	return ret
-}
-
 // generateKeychainForPullSecrets generates keychain by fetching secrets data from imagePullSecrets.
 // Supports namespace/name notation for secrets in any namespace.
-func generateKeychainForPullSecrets(ctx context.Context, lister corev1listers.SecretLister, defaultNamespace string, logger logr.Logger, imagePullSecrets ...string) (authn.Keychain, error) {
-	var secrets []corev1.Secret
-	for _, imagePullSecret := range imagePullSecrets {
-		// Stop before starting another read, including context-unaware cache reads.
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if lister == nil {
-			return nil, fmt.Errorf("cannot resolve registry credentials: secret lister is not configured")
-		}
-		namespace, name := parseSecretReference(imagePullSecret, defaultNamespace)
-		namespaceLister := lister.Secrets(namespace)
-		var secret *corev1.Secret
-		var err error
-		if contextual, ok := namespaceLister.(ContextSecretNamespaceLister); ok {
-			secret, err = contextual.GetWithContext(ctx, name)
-		} else {
-			secret, err = namespaceLister.Get(name)
-		}
-		if err == nil {
-			secrets = append(secrets, *secret)
-		} else if !k8serrors.IsNotFound(err) {
-			return nil, err
-		} else {
-			logger.V(4).Info("secret not found, skipping", "namespace", namespace, "name", name)
-		}
+func generateKeychainForPullSecrets(ctx context.Context, lister corev1listers.SecretLister, defaultNamespace string, logger logr.Logger, secretRef string) (authn.Keychain, error) {
+	// Stop before starting another read, including context-unaware cache reads.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if lister == nil {
+		return nil, fmt.Errorf("cannot resolve registry credentials: secret lister is not configured")
+	}
+	namespace, name := parseSecretReference(secretRef, defaultNamespace)
+	namespaceLister := lister.Secrets(namespace)
+	var secret *corev1.Secret
+	var err error
+	if contextual, ok := namespaceLister.(ContextSecretNamespaceLister); ok {
+		secret, err = contextual.GetWithContext(ctx, name)
+	} else {
+		secret, err = namespaceLister.Get(name)
+	}
+	if err != nil {
+		return nil, err
 	}
 
-	return kauth.NewFromPullSecrets(ctx, secrets)
+	return kauth.NewFromPullSecrets(ctx, []corev1.Secret{*secret})
 }
 
 func parseSecretReference(secretRef string, defaultNamespace string) (namespace string, name string) {

@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr/funcr"
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -37,10 +36,9 @@ type testResource string
 func (r testResource) String() string      { return string(r) }
 func (r testResource) RegistryStr() string { return string(r) }
 
-// A missing pull secret is not an error, it is skipped. The skip is only
-// visible through the logger the caller supplies, so the caller has to be able
-// to supply one.
-func TestNewSecretsKeychain_LogsSkippedSecretToSuppliedLogger(t *testing.T) {
+// A missing pull secret is an error: it is returned to the caller rather
+// than skipped, and nothing is logged.
+func TestNewSecretsKeychain_MissingSecretReturnsNotFound(t *testing.T) {
 	var logged []string
 	logger := funcr.New(
 		func(prefix, args string) { logged = append(logged, args) },
@@ -50,28 +48,9 @@ func TestNewSecretsKeychain_LogsSkippedSecretToSuppliedLogger(t *testing.T) {
 	kc := NewSecretsKeychain(notFoundLister{}, "kyverno", logger, "missing-secret")
 
 	auth, err := kc.Resolve(testResource("ghcr.io"))
-	require.NoError(t, err)
-	assert.NotNil(t, auth)
-
-	require.Len(t, logged, 1, "the skipped secret should be logged exactly once")
-	assert.Contains(t, logged[0], "secret not found, skipping")
-	assert.Contains(t, logged[0], "missing-secret")
-	assert.Contains(t, logged[0], "kyverno")
-}
-
-// The logger must not be consulted when there is nothing to skip.
-func TestNewSecretsKeychain_NoSecretsLogsNothing(t *testing.T) {
-	var logged []string
-	logger := funcr.New(
-		func(prefix, args string) { logged = append(logged, args) },
-		funcr.Options{Verbosity: 4},
-	)
-
-	kc := NewSecretsKeychain(notFoundLister{}, "kyverno", logger)
-
-	_, err := kc.Resolve(testResource("ghcr.io"))
-	require.NoError(t, err)
+	require.Error(t, err)
+	assert.True(t, k8serrors.IsNotFound(err))
+	assert.Contains(t, err.Error(), "missing-secret")
+	assert.Nil(t, auth)
 	assert.Empty(t, logged)
 }
-
-var _ authn.Keychain = (*autoRefreshSecrets)(nil)

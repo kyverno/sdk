@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/go-logr/logr/funcr"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/stretchr/testify/require"
@@ -115,7 +114,7 @@ func TestSecretsKeychainLookupErrors(t *testing.T) {
 		err      error
 		fallback bool
 	}{
-		{"missing permits fallback", k8serrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, "creds"), true},
+		{"missing stops fallback", k8serrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, "creds"), false},
 		{"forbidden stops fallback", k8serrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "creds", errors.New("denied")), false},
 		{"unavailable stops fallback", k8serrors.NewServiceUnavailable("unavailable"), false},
 		{"canceled stops fallback", context.Canceled, false},
@@ -179,9 +178,6 @@ func TestSecretsKeychainInformerLookupAndRefresh(t *testing.T) {
 func TestSecretsKeychainNilBackend(t *testing.T) {
 	t.Parallel()
 	resource := name.MustParseReference("registry.example/image:tag").Context()
-	authenticator, err := NewSecretsKeychain(nil, "tenant", logr.Discard()).Resolve(resource)
-	require.NoError(t, err)
-	require.Equal(t, authn.Anonymous, authenticator)
 	for _, reference := range []string{"creds", "tenant/creds"} {
 		t.Run(reference, func(t *testing.T) {
 			t.Parallel()
@@ -197,11 +193,10 @@ func TestSecretsKeychainNilBackend(t *testing.T) {
 func TestSecretsKeychainCanceledBeforeLookup(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name       string
-		references []string
+		name      string
+		reference string
 	}{
-		{"explicit secret", []string{"creds"}},
-		{"no secrets", nil},
+		{"explicit secret", "creds"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -216,7 +211,7 @@ func TestSecretsKeychainCanceledBeforeLookup(t *testing.T) {
 				}}
 			}}
 			fallback := &fallbackCredentials{}
-			keychain := authn.NewMultiKeychain(NewSecretsKeychain(lister, "tenant", logr.Discard(), test.references...), fallback)
+			keychain := authn.NewMultiKeychain(NewSecretsKeychain(lister, "tenant", logr.Discard(), test.reference), fallback)
 			_, err := authn.Resolve(ctx, keychain, name.MustParseReference("registry.example/image:tag").Context())
 			require.ErrorIs(t, err, context.Canceled)
 			require.Zero(t, namespaceCalls)
@@ -253,25 +248,4 @@ func TestSecretsKeychainCanceledDuringCachedLookup(t *testing.T) {
 			require.Zero(t, fallback.calls)
 		})
 	}
-}
-
-func TestSecretsKeychainCanceledBetweenLookups(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var names []string
-	lister := secretLookupLister{namespace: func(string) corev1listers.SecretNamespaceLister {
-		return cachedSecretLookup{get: func(name string) (*corev1.Secret, error) {
-			names = append(names, name)
-			return nil, k8serrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, name)
-		}}
-	}}
-	// Cancel after the first read returns, while processing its missing Secret.
-	logger := funcr.New(func(string, string) { cancel() }, funcr.Options{Verbosity: 4})
-	fallback := &fallbackCredentials{}
-	keychain := authn.NewMultiKeychain(NewSecretsKeychain(lister, "tenant", logger, "first", "second"), fallback)
-	_, err := authn.Resolve(ctx, keychain, name.MustParseReference("registry.example/image:tag").Context())
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, []string{"first"}, names)
-	require.Zero(t, fallback.calls)
 }
