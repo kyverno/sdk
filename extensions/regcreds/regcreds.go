@@ -3,7 +3,6 @@ package regcreds
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/awslabs/amazon-ecr-credential-helper/ecr-login"
 	"github.com/fluxcd/pkg/oci/auth/azure"
 	"github.com/go-logr/logr"
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -87,7 +85,7 @@ func KeychainsForProviders(credentialProviders ...string) []authn.Keychain {
 		chains = append(chains, google.Keychain)
 	}
 	if helpers.Has("amazon") {
-		chains = append(chains, authn.NewKeychainFromHelper(ecr.NewECRHelper(ecr.WithLogger(io.Discard))))
+		chains = append(chains, amazonKeychain)
 	}
 	if helpers.Has("azure") {
 		chains = append(chains, AzureKeychain)
