@@ -410,6 +410,39 @@ func TestECRTokenSource_RecordsExpiryAndReusesConfig(t *testing.T) {
 	assert.Equal(t, int32(2), loads.Load(), "one config per region")
 }
 
+func TestECRTokenSource_FailedLookupDoesNotKeepConfig(t *testing.T) {
+	ecrServer := &fakeECR{}
+	ecrServer.fail.Store(true)
+	server := httptest.NewServer(ecrServer)
+	defer server.Close()
+	source, loads := newTestTokenSource(t, server)
+
+	for range 2 {
+		_, err := source.fetch(testECRHost)
+		require.Error(t, err)
+	}
+	source.mu.Lock()
+	assert.Empty(t, source.configs)
+	source.mu.Unlock()
+	assert.Equal(t, int32(2), loads.Load(), "a config is only shared after a successful request")
+}
+
+func TestECRTokenSource_ConfigCacheIsBounded(t *testing.T) {
+	ecrServer := &fakeECR{expiresAt: time.Now().Add(12 * time.Hour)}
+	server := httptest.NewServer(ecrServer)
+	defer server.Close()
+	source, _ := newTestTokenSource(t, server)
+	source.maxConfigs = 2
+
+	for _, host := range []string{testECRHost, testECRHostEast, testECRHostFIPS} {
+		_, err := source.fetch(host)
+		require.NoError(t, err)
+	}
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	assert.Len(t, source.configs, 2)
+}
+
 func TestECRTokenSource_ErrorIsReturned(t *testing.T) {
 	ecrServer := &fakeECR{}
 	ecrServer.fail.Store(true)

@@ -31,6 +31,9 @@ const (
 	ecrUnknownExpiryTTL = 3 * time.Hour
 	// maxECRCacheEntries bounds the number of registry hosts kept in memory.
 	maxECRCacheEntries = 1000
+	// maxECRConfigEntries bounds the per-region AWS configs kept in memory. Real
+	// regions times the FIPS variant stay far below it.
+	maxECRConfigEntries = 64
 )
 
 // amazonKeychain is shared by every caller of KeychainsForProviders so that
@@ -175,7 +178,8 @@ func ecrCacheKey(serverURL string) string {
 // credentials cache keep STS credentials until they expire instead of running
 // a new web-identity exchange for every token.
 type ecrTokenSource struct {
-	load func(ecrConfigKey) (aws.Config, error)
+	load       func(ecrConfigKey) (aws.Config, error)
+	maxConfigs int
 
 	mu      sync.Mutex
 	configs map[ecrConfigKey]aws.Config
@@ -187,7 +191,7 @@ type ecrConfigKey struct {
 }
 
 func newECRTokenSource() *ecrTokenSource {
-	return &ecrTokenSource{load: loadECRConfig, configs: map[ecrConfigKey]aws.Config{}}
+	return &ecrTokenSource{load: loadECRConfig, maxConfigs: maxECRConfigEntries, configs: map[ecrConfigKey]aws.Config{}}
 }
 
 func (s *ecrTokenSource) fetch(serverURL string) (ecrToken, error) {
@@ -199,6 +203,9 @@ func (s *ecrTokenSource) fetch(serverURL string) (ecrToken, error) {
 	username, secret, err := helper.Get(serverURL)
 	if err != nil {
 		return ecrToken{}, err
+	}
+	if observer.loaded != nil && !observer.failed {
+		s.remember(observer.loaded.key, observer.loaded.cfg)
 	}
 	return ecrToken{
 		username:  username,
@@ -213,18 +220,38 @@ var ecrUserAgent = awsconfig.WithAPIOptions([]func(*middleware.Stack) error{
 	smithyhttp.AddHeaderValue("User-Agent", "amazon-ecr-credential-helper/"+ecrversion.Version),
 })
 
-func (s *ecrTokenSource) config(key ecrConfigKey) (aws.Config, error) {
+// config returns the shared config for key. A newly loaded config is not kept
+// until a token request made with it succeeds (see remember), so lookups for
+// unknown or failing regions leave nothing behind.
+func (s *ecrTokenSource) config(key ecrConfigKey) (cfg aws.Config, loaded bool, err error) {
+	s.mu.Lock()
+	cfg, ok := s.configs[key]
+	s.mu.Unlock()
+	if ok {
+		return cfg, false, nil
+	}
+	cfg, err = s.load(key)
+	if err != nil {
+		return aws.Config{}, false, err
+	}
+	return cfg, true, nil
+}
+
+// remember keeps a config that served a successful token request, evicting an
+// arbitrary entry once maxConfigs is reached.
+func (s *ecrTokenSource) remember(key ecrConfigKey, cfg aws.Config) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cfg, ok := s.configs[key]; ok {
-		return cfg, nil
+	if _, ok := s.configs[key]; ok {
+		return
 	}
-	cfg, err := s.load(key)
-	if err != nil {
-		return aws.Config{}, err
+	if len(s.configs) >= s.maxConfigs {
+		for k := range s.configs {
+			delete(s.configs, k)
+			break
+		}
 	}
 	s.configs[key] = cfg
-	return cfg, nil
 }
 
 // loadECRConfig loads the same config as api.DefaultClientFactory's
@@ -246,9 +273,12 @@ type ecrClientFactory struct {
 }
 
 func (f *ecrClientFactory) client(key ecrConfigKey) (api.Client, error) {
-	cfg, err := f.source.config(key)
+	cfg, loaded, err := f.source.config(key)
 	if err != nil {
 		return nil, err
+	}
+	if loaded {
+		f.observer.loaded = &ecrLoadedConfig{key: key, cfg: cfg}
 	}
 	cfg = cfg.Copy()
 	cfg.APIOptions = append(slices.Clone(cfg.APIOptions), f.observer.addToStack)
@@ -281,6 +311,13 @@ func (c ecrErrorClient) ListCredentials() ([]*api.Auth, error)                { 
 type ecrTokenObserver struct {
 	expiresAt time.Time
 	failed    bool
+	// loaded is set when the client used a config that is not shared yet.
+	loaded *ecrLoadedConfig
+}
+
+type ecrLoadedConfig struct {
+	key ecrConfigKey
+	cfg aws.Config
 }
 
 func (o *ecrTokenObserver) addToStack(stack *middleware.Stack) error {
