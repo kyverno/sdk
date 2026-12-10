@@ -180,9 +180,14 @@ func ecrCacheKey(serverURL string) string {
 type ecrTokenSource struct {
 	load       func(ecrConfigKey) (aws.Config, error)
 	maxConfigs int
+	loads      singleflight.Group
 
 	mu      sync.Mutex
 	configs map[ecrConfigKey]aws.Config
+	// pending holds configs that have been loaded but have not yet served a
+	// successful token request. Concurrent misses share them, so a region gets
+	// one config and one credentials cache.
+	pending map[ecrConfigKey]aws.Config
 }
 
 type ecrConfigKey struct {
@@ -190,8 +195,20 @@ type ecrConfigKey struct {
 	fips   bool
 }
 
+func (k ecrConfigKey) String() string {
+	if k.fips {
+		return k.region + "|fips"
+	}
+	return k.region
+}
+
 func newECRTokenSource() *ecrTokenSource {
-	return &ecrTokenSource{load: loadECRConfig, maxConfigs: maxECRConfigEntries, configs: map[ecrConfigKey]aws.Config{}}
+	return &ecrTokenSource{
+		load:       loadECRConfig,
+		maxConfigs: maxECRConfigEntries,
+		configs:    map[ecrConfigKey]aws.Config{},
+		pending:    map[ecrConfigKey]aws.Config{},
+	}
 }
 
 func (s *ecrTokenSource) fetch(serverURL string) (ecrToken, error) {
@@ -201,11 +218,15 @@ func (s *ecrTokenSource) fetch(serverURL string) (ecrToken, error) {
 		ecr.WithClientFactory(&ecrClientFactory{source: s, observer: observer}),
 	)
 	username, secret, err := helper.Get(serverURL)
+	if observer.loaded != nil {
+		if err == nil && !observer.failed {
+			s.remember(observer.loaded.key, observer.loaded.cfg)
+		} else {
+			s.forget(observer.loaded.key)
+		}
+	}
 	if err != nil {
 		return ecrToken{}, err
-	}
-	if observer.loaded != nil && !observer.failed {
-		s.remember(observer.loaded.key, observer.loaded.cfg)
 	}
 	return ecrToken{
 		username:  username,
@@ -220,21 +241,48 @@ var ecrUserAgent = awsconfig.WithAPIOptions([]func(*middleware.Stack) error{
 	smithyhttp.AddHeaderValue("User-Agent", "amazon-ecr-credential-helper/"+ecrversion.Version),
 })
 
-// config returns the shared config for key. A newly loaded config is not kept
-// until a token request made with it succeeds (see remember), so lookups for
-// unknown or failing regions leave nothing behind.
+// config returns the shared config for key. A newly loaded config stays pending,
+// shared by concurrent misses, until a token request made with it succeeds (see
+// remember); a failed request drops it (see forget), so lookups for unknown or
+// failing regions leave nothing behind.
 func (s *ecrTokenSource) config(key ecrConfigKey) (cfg aws.Config, loaded bool, err error) {
 	s.mu.Lock()
-	cfg, ok := s.configs[key]
-	s.mu.Unlock()
-	if ok {
+	if cfg, ok := s.configs[key]; ok {
+		s.mu.Unlock()
 		return cfg, false, nil
 	}
-	cfg, err = s.load(key)
+	if cfg, ok := s.pending[key]; ok {
+		s.mu.Unlock()
+		return cfg, true, nil
+	}
+	s.mu.Unlock()
+	v, err, _ := s.loads.Do(key.String(), func() (any, error) {
+		s.mu.Lock()
+		if cfg, ok := s.pending[key]; ok {
+			s.mu.Unlock()
+			return cfg, nil
+		}
+		s.mu.Unlock()
+		cfg, err := s.load(key)
+		if err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		s.pending[key] = cfg
+		s.mu.Unlock()
+		return cfg, nil
+	})
 	if err != nil {
 		return aws.Config{}, false, err
 	}
-	return cfg, true, nil
+	return v.(aws.Config), true, nil
+}
+
+// forget drops a pending config after a failed token request.
+func (s *ecrTokenSource) forget(key ecrConfigKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.pending, key)
 }
 
 // remember keeps a config that served a successful token request, evicting an
@@ -242,6 +290,7 @@ func (s *ecrTokenSource) config(key ecrConfigKey) (cfg aws.Config, loaded bool, 
 func (s *ecrTokenSource) remember(key ecrConfigKey, cfg aws.Config) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	delete(s.pending, key)
 	if _, ok := s.configs[key]; ok {
 		return
 	}

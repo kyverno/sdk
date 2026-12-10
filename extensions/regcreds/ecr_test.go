@@ -443,6 +443,39 @@ func TestECRTokenSource_ConfigCacheIsBounded(t *testing.T) {
 	assert.Len(t, source.configs, 2)
 }
 
+func TestECRTokenSource_ConcurrentMissesShareOneConfigPerRegion(t *testing.T) {
+	ecrServer := &fakeECR{expiresAt: time.Now().Add(12 * time.Hour)}
+	server := httptest.NewServer(ecrServer)
+	defer server.Close()
+	source, loads := newTestTokenSource(t, server)
+	release := make(chan struct{})
+	load := source.load
+	source.load = func(key ecrConfigKey) (aws.Config, error) {
+		<-release
+		return load(key)
+	}
+
+	hosts := []string{testECRHost, "210987654321.dkr.ecr.us-west-2.amazonaws.com"}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := source.fetch(hosts[i%len(hosts)])
+			assert.NoError(t, err)
+		}()
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	assert.Equal(t, int32(1), loads.Load(), "concurrent misses in one region load one config")
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	assert.Len(t, source.configs, 1)
+	assert.Empty(t, source.pending)
+}
+
 func TestECRTokenSource_ErrorIsReturned(t *testing.T) {
 	ecrServer := &fakeECR{}
 	ecrServer.fail.Store(true)
