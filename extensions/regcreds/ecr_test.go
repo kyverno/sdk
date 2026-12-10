@@ -268,6 +268,47 @@ func TestECRCredentialCache_SeparateEntriesPerRegistry(t *testing.T) {
 	}
 }
 
+func TestECRCredentialCache_RemovesExpiredEntriesOnStore(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	fetcher := newFakeTokenFetcher(clock, 12*time.Hour)
+	cache := newTestCache(fetcher.fetch, clock)
+
+	_, _, err := cache.Get(testECRHost)
+	require.NoError(t, err)
+	clock.Advance(12 * time.Hour)
+	_, _, err = cache.Get(testECRHostEast)
+	require.NoError(t, err)
+
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	assert.NotContains(t, cache.entries, testECRHost)
+	assert.Contains(t, cache.entries, testECRHostEast)
+}
+
+func TestECRCredentialCache_EvictsEntryClosestToExpiryAtCapacity(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	fetcher := newFakeTokenFetcher(clock, 12*time.Hour)
+	cache := newTestCache(fetcher.fetch, clock)
+	cache.maxEntries = 2
+
+	for _, host := range []string{testECRHost, testECRHostEast} {
+		_, _, err := cache.Get(host)
+		require.NoError(t, err)
+		clock.Advance(time.Minute)
+	}
+	_, _, err := cache.Get(testECRHostFIPS)
+	require.NoError(t, err)
+
+	cache.mu.Lock()
+	assert.Len(t, cache.entries, 2)
+	assert.NotContains(t, cache.entries, testECRHost)
+	cache.mu.Unlock()
+
+	_, _, err = cache.Get(testECRHostEast)
+	require.NoError(t, err)
+	assert.Equal(t, 1, fetcher.callCount(testECRHostEast))
+}
+
 func TestECRCacheKey(t *testing.T) {
 	tests := map[string]string{
 		testECRHost:                                    testECRHost,

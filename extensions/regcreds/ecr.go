@@ -29,6 +29,8 @@ const (
 	// ecr-login serves the token from its file cache. That cache only returns
 	// tokens in the first half of their 12h lifetime, so at least 6h remain.
 	ecrUnknownExpiryTTL = 3 * time.Hour
+	// maxECRCacheEntries bounds the number of registry hosts kept in memory.
+	maxECRCacheEntries = 1000
 )
 
 // amazonKeychain is shared by every caller of KeychainsForProviders so that
@@ -55,8 +57,9 @@ type ecrCacheEntry struct {
 // keyed by registry host, until shortly before they expire. Concurrent misses
 // for the same host share one fetch. Errors are not cached.
 type ecrCredentialCache struct {
-	fetch func(serverURL string) (ecrToken, error)
-	now   func() time.Time
+	fetch      func(serverURL string) (ecrToken, error)
+	now        func() time.Time
+	maxEntries int
 
 	mu      sync.Mutex
 	entries map[string]ecrCacheEntry
@@ -65,9 +68,10 @@ type ecrCredentialCache struct {
 
 func newECRCredentialCache(fetch func(serverURL string) (ecrToken, error)) *ecrCredentialCache {
 	return &ecrCredentialCache{
-		fetch:   fetch,
-		now:     time.Now,
-		entries: map[string]ecrCacheEntry{},
+		fetch:      fetch,
+		now:        time.Now,
+		maxEntries: maxECRCacheEntries,
+		entries:    map[string]ecrCacheEntry{},
 	}
 }
 
@@ -102,18 +106,41 @@ func (c *ecrCredentialCache) lookup(key string) (ecrCacheEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
-	if !ok || !c.now().Before(entry.validUntil) {
+	if !ok {
+		return ecrCacheEntry{}, false
+	}
+	if !c.now().Before(entry.validUntil) {
+		delete(c.entries, key)
 		return ecrCacheEntry{}, false
 	}
 	return entry, true
 }
 
+// store removes expired entries before adding one, and evicts the entry closest
+// to expiry once maxEntries is reached, so hosts that are never looked up
+// again do not keep credentials in memory.
 func (c *ecrCredentialCache) store(key string, entry ecrCacheEntry) {
-	if !c.now().Before(entry.validUntil) {
+	now := c.now()
+	if !now.Before(entry.validUntil) {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for k, e := range c.entries {
+		if !now.Before(e.validUntil) {
+			delete(c.entries, k)
+		}
+	}
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= c.maxEntries {
+		var oldestKey string
+		var oldest time.Time
+		for k, e := range c.entries {
+			if oldestKey == "" || e.validUntil.Before(oldest) {
+				oldestKey, oldest = k, e.validUntil
+			}
+		}
+		delete(c.entries, oldestKey)
+	}
 	c.entries[key] = entry
 }
 
