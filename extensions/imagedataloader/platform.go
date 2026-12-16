@@ -1,19 +1,71 @@
 package imagedataloader
 
 import (
-	"strings"
+	"fmt"
 
 	"github.com/google/go-containerregistry/pkg/logs"
+	"github.com/google/go-containerregistry/pkg/name"
 	gcrv1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/partial"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 )
 
-const unknownPlatform = "unknown"
+const (
+	unknownPlatform = "unknown"
 
-// imageForDescriptor resolves a descriptor to an image when a child can be selected
-// unambiguously. It preserves indexes when no child matches the requested platform.
+	// maxIndexEntries bounds the entries of an image index before they are filtered,
+	// maxPlatformEntries the platform entries kept on the result. Both are well above
+	// what multi-platform builds produce, including their attestation manifests.
+	maxIndexEntries    = 128
+	maxPlatformEntries = 32
+)
+
+// PlatformDescriptor describes one entry of an image index that a runtime may pull.
+type PlatformDescriptor struct {
+	// Reference is the repository of the index joined with the entry digest ("repo@sha256:..."),
+	// ready to be loaded as its own image.
+	Reference string          `json:"reference"`
+	Digest    string          `json:"digest"`
+	MediaType string          `json:"mediaType"`
+	Size      int64           `json:"size"`
+	Platform  *gcrv1.Platform `json:"platform,omitempty"`
+}
+
+// platformDescriptors lists the entries of an index that a runtime may pull, in index
+// order, built from the index manifest alone so that no child is fetched. Nested indexes
+// are listed as entries and not expanded.
+func platformDescriptors(ref name.Reference, index gcrv1.ImageIndex) ([]PlatformDescriptor, error) {
+	manifest, err := index.IndexManifest()
+	if err != nil {
+		return nil, err
+	}
+	if n := len(manifest.Manifests); n > maxIndexEntries {
+		return nil, fmt.Errorf("image index has %d entries, more than the %d supported", n, maxIndexEntries)
+	}
+
+	var platforms []PlatformDescriptor
+	for _, d := range manifest.Manifests {
+		if !describesPlatformEntry(d) {
+			continue
+		}
+		platforms = append(platforms, PlatformDescriptor{
+			Reference: ref.Context().Digest(d.Digest.String()).String(),
+			Digest:    d.Digest.String(),
+			MediaType: string(d.MediaType),
+			Size:      d.Size,
+			Platform:  d.Platform.DeepCopy(),
+		})
+	}
+	if n := len(platforms); n > maxPlatformEntries {
+		return nil, fmt.Errorf("image index has %d platform entries, more than the %d supported", n, maxPlatformEntries)
+	}
+	return platforms, nil
+}
+
+// imageForDescriptor resolves a descriptor to an image when it is a manifest, or an index
+// holding a single image. An index holding several images is preserved as an index: its
+// entries are exposed through PlatformDescriptor rather than narrowed to one of them.
 func imageForDescriptor(desc *remote.Descriptor) (gcrv1.Image, bool, error) {
 	index, err := desc.ImageIndex()
 	if err != nil {
@@ -31,8 +83,8 @@ func imageForDescriptor(desc *remote.Descriptor) (gcrv1.Image, bool, error) {
 		return nil, false, err
 	}
 
-	// A single image can be resolved directly. For multiple images, honor the descriptor's
-	// configured platform via desc.Image() and preserve the index if no child matches it.
+	// A single image can be resolved directly. For multiple images no child is picked, as
+	// each platform entry is loadable on its own through its PlatformDescriptor.
 	switch len(images) {
 	case 0:
 		image, err := desc.Image()
@@ -43,11 +95,7 @@ func imageForDescriptor(desc *remote.Descriptor) (gcrv1.Image, bool, error) {
 		return image, err == nil, err
 
 	default:
-		image, err := desc.Image()
-		if err != nil && strings.HasPrefix(err.Error(), "no child with platform ") {
-			return nil, false, nil
-		}
-		return image, err == nil, err
+		return nil, false, nil
 	}
 }
 
@@ -57,10 +105,25 @@ func describesImage(desc gcrv1.Descriptor) bool {
 	if !desc.MediaType.IsImage() || !isImageArtifactType(desc.ArtifactType) {
 		return false
 	}
-	if desc.Platform == nil {
+	return hasKnownPlatform(desc.Platform)
+}
+
+// describesPlatformEntry extends describesImage with nested indexes, since a runtime may
+// pull a platform image from one of them.
+func describesPlatformEntry(desc gcrv1.Descriptor) bool {
+	if desc.MediaType.IsIndex() {
+		return hasKnownPlatform(desc.Platform)
+	}
+	return describesImage(desc)
+}
+
+// hasKnownPlatform accepts a missing platform and rejects the unknown marker that
+// attestation manifests carry in place of an OS or architecture.
+func hasKnownPlatform(platform *gcrv1.Platform) bool {
+	if platform == nil {
 		return true
 	}
-	return desc.Platform.OS != unknownPlatform && desc.Platform.Architecture != unknownPlatform
+	return platform.OS != unknownPlatform && platform.Architecture != unknownPlatform
 }
 
 func isImageArtifactType(artifactType string) bool {

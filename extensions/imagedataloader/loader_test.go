@@ -31,10 +31,20 @@ func Test_ImageDataLoader(t *testing.T) {
 	indexMediaType := img.ImageIndex.(map[string]any)["mediaType"].(string)
 	assert.Equal(t, indexMediaType, string(types.OCIImageIndex))
 
-	arch := img.ConfigData.Architecture
-	assert.True(t, len(arch) > 0)
+	// a multi-platform index is kept as an index; each platform loads as its own image
+	assert.Nil(t, img.Manifest)
+	assert.Nil(t, img.ConfigData)
+	assert.True(t, len(img.Platforms) > 1)
 
-	manifestMediaType := img.Manifest.MediaType
+	child, err := idf.FetchImageData(context.TODO(), img.Platforms[0].Reference, nil, nil)
+	assert.NoError(t, err)
+	assert.Nil(t, child.Platforms)
+
+	arch := child.ConfigData.Architecture
+	assert.True(t, len(arch) > 0)
+	assert.Equal(t, img.Platforms[0].Platform.Architecture, arch)
+
+	manifestMediaType := child.Manifest.MediaType
 	assert.Equal(t, manifestMediaType, types.OCIManifestSchema1)
 }
 
