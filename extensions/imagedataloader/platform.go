@@ -78,20 +78,23 @@ func imageForDescriptor(desc *remote.Descriptor) (gcrv1.Image, bool, error) {
 		return image, err == nil, err
 	}
 
-	images, err := partial.FindManifests(index, describesImage)
+	// decide on the same entry set that PlatformDescriptor exposes, so that an index
+	// advertising several entries never reports the metadata of one of them
+	entries, err := partial.FindManifests(index, describesPlatformEntry)
 	if err != nil {
 		return nil, false, err
 	}
 
-	// A single image can be resolved directly. For multiple images no child is picked, as
-	// each platform entry is loadable on its own through its PlatformDescriptor.
-	switch len(images) {
-	case 0:
+	// A single image can be resolved directly. For multiple entries no child is picked, as
+	// each platform entry is loadable on its own through its PlatformDescriptor. A single
+	// nested index is kept as well: its own entries are reached through that descriptor.
+	switch {
+	case len(entries) == 0:
 		image, err := desc.Image()
 		return image, err == nil, err
 
-	case 1:
-		image, err := index.Image(images[0].Digest)
+	case len(entries) == 1 && entries[0].MediaType.IsImage():
+		image, err := index.Image(entries[0].Digest)
 		return image, err == nil, err
 
 	default:
@@ -109,10 +112,11 @@ func describesImage(desc gcrv1.Descriptor) bool {
 }
 
 // describesPlatformEntry extends describesImage with nested indexes, since a runtime may
-// pull a platform image from one of them.
+// pull a platform image from one of them. The same artifact type filter applies, so a
+// referrer index is not mistaken for one.
 func describesPlatformEntry(desc gcrv1.Descriptor) bool {
 	if desc.MediaType.IsIndex() {
-		return hasKnownPlatform(desc.Platform)
+		return isImageArtifactType(desc.ArtifactType) && hasKnownPlatform(desc.Platform)
 	}
 	return describesImage(desc)
 }

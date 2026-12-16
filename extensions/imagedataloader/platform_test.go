@@ -325,6 +325,53 @@ func TestFetchImageData_NestedIndexIsListedNotExpanded(t *testing.T) {
 	}
 }
 
+// an index whose entries are a single image next to a nested index, or a nested index
+// alone, is kept as an index: no entry's metadata stands for the whole
+func TestFetchImageData_NestedIndexKeepsIndex(t *testing.T) {
+	t.Parallel()
+
+	host := startRegistry(t)
+	nested := func() mutate.IndexAddendum {
+		return mutate.IndexAddendum{
+			Add:        mutate.AppendManifests(empty.Index, platformChild(t, "linux", "s390x")),
+			Descriptor: gcrv1.Descriptor{Platform: &gcrv1.Platform{OS: "linux", Architecture: "s390x"}},
+		}
+	}
+
+	tests := []struct {
+		name          string
+		children      []mutate.IndexAddendum
+		wantPlatforms []string
+	}{{
+		name:          "one image and one nested index",
+		children:      []mutate.IndexAddendum{platformChild(t, "linux", "amd64"), nested()},
+		wantPlatforms: []string{"linux/amd64", "linux/s390x"},
+	}, {
+		name:          "nested index alone",
+		children:      []mutate.IndexAddendum{nested()},
+		wantPlatforms: []string{"linux/s390x"},
+	}}
+
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			image := fmt.Sprintf("%s/test/nested-keep-%d:v1", host, i)
+			ref, err := name.ParseReference(image)
+			require.NoError(t, err)
+			require.NoError(t, remote.WriteIndex(ref, mutate.AppendManifests(empty.Index, tt.children...)))
+
+			fetcher, err := New(nil, nil, nil)
+			require.NoError(t, err)
+
+			data, err := fetcher.FetchImageData(context.TODO(), image, nil, nil)
+			require.NoError(t, err)
+			assert.Nil(t, data.ConfigData)
+			assert.Nil(t, data.Manifest)
+			assert.NotNil(t, data.ImageIndex)
+			assert.Equal(t, tt.wantPlatforms, platformStrings(data.Platforms))
+		})
+	}
+}
+
 func TestFetchImageData_IndexBounds(t *testing.T) {
 	t.Parallel()
 
@@ -483,6 +530,10 @@ func TestDescribesPlatformEntry(t *testing.T) {
 	}, {
 		name: "nested index with an unknown platform",
 		desc: gcrv1.Descriptor{MediaType: types.OCIImageIndex, Platform: &gcrv1.Platform{OS: "unknown", Architecture: "unknown"}},
+		want: false,
+	}, {
+		name: "nested index carrying a referrer artifact type",
+		desc: gcrv1.Descriptor{MediaType: types.OCIImageIndex, ArtifactType: "application/vnd.cncf.notary.signature", Platform: &gcrv1.Platform{OS: "linux", Architecture: "amd64"}},
 		want: false,
 	}, {
 		name: "no media type",
