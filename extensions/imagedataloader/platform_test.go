@@ -175,6 +175,7 @@ func TestFetchImageData_IndexPlatformSelection(t *testing.T) {
 			}
 
 			require.NoError(t, err)
+			assert.Empty(t, data.PlatformsOmitted)
 			if tt.wantIndex {
 				assert.Nil(t, data.ConfigData)
 				assert.Nil(t, data.Manifest)
@@ -426,27 +427,38 @@ func TestFetchImageData_IndexBounds(t *testing.T) {
 		assert.Len(t, data.Platforms, maxPlatformEntries)
 	})
 
-	t.Run("platform entries above the limit are refused", func(t *testing.T) {
+	// the index itself still loads, so a caller that never reads the list, such as a
+	// signature check on the index digest, is unaffected; the list is left out rather
+	// than cut short, and the reason is recorded
+	t.Run("platform entries above the limit leave the list out", func(t *testing.T) {
 		image := fmt.Sprintf("%s/test/bounds-platforms:v1", host)
 		ref, err := name.ParseReference(image)
 		require.NoError(t, err)
-		require.NoError(t, remote.WriteIndex(ref, mutate.AppendManifests(empty.Index, imageChildren(maxPlatformEntries+1)...)))
+		idx := mutate.AppendManifests(empty.Index, imageChildren(maxPlatformEntries+1)...)
+		require.NoError(t, remote.WriteIndex(ref, idx))
 
 		fetcher, err := New(nil, nil, nil)
 		require.NoError(t, err)
-		_, err = fetcher.FetchImageData(context.TODO(), image, nil, nil)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), fmt.Sprintf("more than the %d supported", maxPlatformEntries))
+		data, err := fetcher.FetchImageData(context.TODO(), image, nil, nil)
+		require.NoError(t, err)
+		indexDigest, err := idx.Digest()
+		require.NoError(t, err)
+		assert.Equal(t, indexDigest.String(), data.Digest)
+		assert.NotNil(t, data.ImageIndex)
+		assert.Nil(t, data.ConfigData)
+		assert.Nil(t, data.Manifest)
+		assert.Nil(t, data.Platforms)
+		assert.Equal(t, fmt.Sprintf("image index has %d platform entries, more than the %d listed", maxPlatformEntries+1, maxPlatformEntries), data.PlatformsOmitted)
 	})
 
-	t.Run("index entries above the limit are refused before filtering", func(t *testing.T) {
+	t.Run("index entries above the limit leave the list out before filtering", func(t *testing.T) {
 		manifest := gcrv1.IndexManifest{SchemaVersion: 2, MediaType: types.OCIImageIndex}
 		for i := range maxIndexEntries + 1 {
 			manifest.Manifests = append(manifest.Manifests, gcrv1.Descriptor{
 				MediaType: types.OCIManifestSchema1,
 				Digest:    gcrv1.Hash{Algorithm: "sha256", Hex: fmt.Sprintf("%064x", i)},
 				Size:      1,
-				Platform:  &gcrv1.Platform{OS: "unknown", Architecture: "unknown"},
+				Platform:  &gcrv1.Platform{OS: "linux", Architecture: "amd64", OSVersion: fmt.Sprintf("%d", i)},
 			})
 		}
 		manifestBytes, err := json.Marshal(manifest)
@@ -470,9 +482,11 @@ func TestFetchImageData_IndexBounds(t *testing.T) {
 
 		fetcher, err := New(nil, nil, nil)
 		require.NoError(t, err)
-		_, err = fetcher.FetchImageData(context.TODO(), fmt.Sprintf("%s/test/bounds-index:v1", parsed.Host), nil, nil)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), fmt.Sprintf("more than the %d supported", maxIndexEntries))
+		data, err := fetcher.FetchImageData(context.TODO(), fmt.Sprintf("%s/test/bounds-index:v1", parsed.Host), nil, nil)
+		require.NoError(t, err)
+		assert.NotNil(t, data.ImageIndex)
+		assert.Nil(t, data.Platforms)
+		assert.Equal(t, fmt.Sprintf("image index has %d entries, more than the %d listed", maxIndexEntries+1, maxIndexEntries), data.PlatformsOmitted)
 	})
 }
 

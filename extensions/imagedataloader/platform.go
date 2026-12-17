@@ -14,8 +14,9 @@ const (
 	unknownPlatform = "unknown"
 
 	// maxIndexEntries bounds the entries of an image index before they are filtered,
-	// maxPlatformEntries the platform entries kept on the result. Both are well above
-	// what multi-platform builds produce, including their attestation manifests.
+	// maxPlatformEntries the platform entries listed on the result. Both are well above
+	// what multi-platform builds produce, including their attestation manifests; an
+	// index beyond them still loads, without the list.
 	maxIndexEntries    = 128
 	maxPlatformEntries = 32
 )
@@ -33,14 +34,16 @@ type PlatformDescriptor struct {
 
 // platformDescriptors lists the entries of an index that a runtime may pull, in index
 // order, built from the index manifest alone so that no child is fetched. Nested indexes
-// are listed as entries and not expanded.
-func platformDescriptors(ref name.Reference, index gcrv1.ImageIndex) ([]PlatformDescriptor, error) {
+// are listed as entries and not expanded. An index beyond the entry limits yields no
+// list and a reason instead, so that loading the index itself keeps working for callers
+// that never read the list, while one that does sees the list is missing rather than short.
+func platformDescriptors(ref name.Reference, index gcrv1.ImageIndex) ([]PlatformDescriptor, string, error) {
 	manifest, err := index.IndexManifest()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if n := len(manifest.Manifests); n > maxIndexEntries {
-		return nil, fmt.Errorf("image index has %d entries, more than the %d supported", n, maxIndexEntries)
+		return nil, fmt.Sprintf("image index has %d entries, more than the %d listed", n, maxIndexEntries), nil
 	}
 
 	var platforms []PlatformDescriptor
@@ -57,9 +60,9 @@ func platformDescriptors(ref name.Reference, index gcrv1.ImageIndex) ([]Platform
 		})
 	}
 	if n := len(platforms); n > maxPlatformEntries {
-		return nil, fmt.Errorf("image index has %d platform entries, more than the %d supported", n, maxPlatformEntries)
+		return nil, fmt.Sprintf("image index has %d platform entries, more than the %d listed", n, maxPlatformEntries), nil
 	}
-	return platforms, nil
+	return platforms, "", nil
 }
 
 // imageForDescriptor resolves a descriptor to an image when it is a manifest, or an index

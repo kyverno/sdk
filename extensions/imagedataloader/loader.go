@@ -104,7 +104,7 @@ func (i *imagedatafetcher) FetchImageData(ctx context.Context, image string, aut
 	// error returned means no image index
 	imgIndex, _ := desc.ImageIndex()
 	if imgIndex != nil {
-		img.Platforms, err = platformDescriptors(ref, imgIndex)
+		img.Platforms, img.PlatformsOmitted, err = platformDescriptors(ref, imgIndex)
 		if err != nil {
 			return nil, err
 		}
@@ -184,8 +184,11 @@ type ImageDescriptor struct {
 	// Platforms lists the entries of an image index that a runtime may pull, in index
 	// order. It is set whenever the reference resolves to an index, whether Manifest and
 	// ConfigData were resolved from its single image or left empty for several, and is nil
-	// for a plain manifest.
+	// for a plain manifest, or when PlatformsOmitted says why the list was left out.
 	Platforms []PlatformDescriptor `json:"platforms,omitempty"`
+	// PlatformsOmitted explains why Platforms is empty for an index that has entries: the
+	// index exceeds the number of entries listed. The index itself still loads.
+	PlatformsOmitted string `json:"platformsOmitted,omitempty"`
 }
 
 type referrerData struct {
