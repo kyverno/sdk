@@ -338,7 +338,7 @@ func TestFetchImageData_LabelledEntryIsListed(t *testing.T) {
 	require.NoError(t, err)
 
 	labelled := platformChild(t, "linux", "arm64")
-	labelled.Descriptor.ArtifactType = "application/vnd.example.label"
+	labelled.ArtifactType = "application/vnd.example.label"
 	require.NoError(t, remote.WriteIndex(ref, mutate.AppendManifests(empty.Index, platformChild(t, "linux", "amd64"), labelled)))
 
 	fetcher, err := New(nil, nil, nil)
