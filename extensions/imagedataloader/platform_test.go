@@ -327,6 +327,34 @@ func TestFetchImageData_NestedIndexIsListedNotExpanded(t *testing.T) {
 
 // an index whose entries are a single image next to a nested index, or a nested index
 // alone, is kept as an index: no entry's metadata stands for the whole
+// an index entry labelled with an artifact type is still an entry a runtime may pull, so
+// it is listed like any other and loads as its own image
+func TestFetchImageData_LabelledEntryIsListed(t *testing.T) {
+	t.Parallel()
+
+	host := startRegistry(t)
+	image := fmt.Sprintf("%s/test/labelled:v1", host)
+	ref, err := name.ParseReference(image)
+	require.NoError(t, err)
+
+	labelled := platformChild(t, "linux", "arm64")
+	labelled.Descriptor.ArtifactType = "application/vnd.example.label"
+	require.NoError(t, remote.WriteIndex(ref, mutate.AppendManifests(empty.Index, platformChild(t, "linux", "amd64"), labelled)))
+
+	fetcher, err := New(nil, nil, nil)
+	require.NoError(t, err)
+
+	data, err := fetcher.FetchImageData(context.TODO(), image, nil, nil)
+	require.NoError(t, err)
+	assert.Nil(t, data.ConfigData)
+	assert.Equal(t, []string{"linux/amd64", "linux/arm64"}, platformStrings(data.Platforms))
+
+	child, err := fetcher.FetchImageData(context.TODO(), data.Platforms[1].Reference, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, child.ConfigData)
+	assert.Equal(t, "arm64", child.ConfigData.Architecture)
+}
+
 func TestFetchImageData_NestedIndexKeepsIndex(t *testing.T) {
 	t.Parallel()
 
@@ -448,7 +476,7 @@ func TestFetchImageData_IndexBounds(t *testing.T) {
 	})
 }
 
-func TestDescribesImage(t *testing.T) {
+func TestDescribesPlatformEntry(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -472,53 +500,14 @@ func TestDescribesImage(t *testing.T) {
 		desc: gcrv1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &gcrv1.Platform{OS: "unknown", Architecture: "unknown"}},
 		want: false,
 	}, {
-		name: "docker config artifactType",
-		desc: gcrv1.Descriptor{MediaType: types.DockerManifestSchema2, ArtifactType: string(types.DockerConfigJSON), Platform: &gcrv1.Platform{OS: "windows", Architecture: "amd64"}},
-		want: true,
-	}, {
 		name: "oci config artifactType",
 		desc: gcrv1.Descriptor{MediaType: types.OCIManifestSchema1, ArtifactType: string(types.OCIConfigJSON), Platform: &gcrv1.Platform{OS: "windows", Architecture: "amd64"}},
 		want: true,
 	}, {
-		name: "referrer",
-		desc: gcrv1.Descriptor{MediaType: types.OCIManifestSchema1, ArtifactType: "application/vnd.cncf.notary.signature"},
-		want: false,
-	}, {
-		name: "nested index",
-		desc: gcrv1.Descriptor{MediaType: types.OCIImageIndex},
-		want: false,
-	}, {
-		name: "no media type",
-		desc: gcrv1.Descriptor{},
-		want: false,
-	}}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, describesImage(tt.desc))
-		})
-	}
-}
-
-func TestDescribesPlatformEntry(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		desc gcrv1.Descriptor
-		want bool
-	}{{
-		name: "image manifest",
-		desc: gcrv1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &gcrv1.Platform{OS: "linux", Architecture: "arm64"}},
+		// a runtime selects by platform alone, so the artifact type does not hide an entry
+		name: "image manifest labelled with another artifact type",
+		desc: gcrv1.Descriptor{MediaType: types.OCIManifestSchema1, ArtifactType: "application/vnd.cncf.notary.signature", Platform: &gcrv1.Platform{OS: "linux", Architecture: "arm64"}},
 		want: true,
-	}, {
-		name: "buildkit attestation",
-		desc: gcrv1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &gcrv1.Platform{OS: "unknown", Architecture: "unknown"}},
-		want: false,
-	}, {
-		name: "referrer",
-		desc: gcrv1.Descriptor{MediaType: types.OCIManifestSchema1, ArtifactType: "application/vnd.cncf.notary.signature"},
-		want: false,
 	}, {
 		name: "nested oci index with a platform",
 		desc: gcrv1.Descriptor{MediaType: types.OCIImageIndex, Platform: &gcrv1.Platform{OS: "linux", Architecture: "arm64"}},
@@ -532,9 +521,9 @@ func TestDescribesPlatformEntry(t *testing.T) {
 		desc: gcrv1.Descriptor{MediaType: types.OCIImageIndex, Platform: &gcrv1.Platform{OS: "unknown", Architecture: "unknown"}},
 		want: false,
 	}, {
-		name: "nested index carrying a referrer artifact type",
+		name: "nested index labelled with another artifact type",
 		desc: gcrv1.Descriptor{MediaType: types.OCIImageIndex, ArtifactType: "application/vnd.cncf.notary.signature", Platform: &gcrv1.Platform{OS: "linux", Architecture: "amd64"}},
-		want: false,
+		want: true,
 	}, {
 		name: "no media type",
 		desc: gcrv1.Descriptor{},

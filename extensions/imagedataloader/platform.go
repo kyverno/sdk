@@ -8,7 +8,6 @@ import (
 	gcrv1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/partial"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"github.com/google/go-containerregistry/pkg/v1/types"
 )
 
 const (
@@ -102,23 +101,16 @@ func imageForDescriptor(desc *remote.Descriptor) (gcrv1.Image, bool, error) {
 	}
 }
 
-// referrers carry a non-image artifact type, buildkit attestations an unknown platform;
-// OCI 1.1 registries may populate ArtifactType on image descriptors with the config media type.
-func describesImage(desc gcrv1.Descriptor) bool {
-	if !desc.MediaType.IsImage() || !isImageArtifactType(desc.ArtifactType) {
+// describesPlatformEntry reports whether a runtime may pull an index entry: an image
+// manifest or a nested index whose platform is not the unknown marker. Only the media
+// type and the platform count, which is what containerd and CRI-O select an entry by.
+// The artifact type is not consulted: it is a label anyone able to push the index can
+// set, so an entry carrying one is listed rather than hidden from the consumer.
+func describesPlatformEntry(desc gcrv1.Descriptor) bool {
+	if !desc.MediaType.IsImage() && !desc.MediaType.IsIndex() {
 		return false
 	}
 	return hasKnownPlatform(desc.Platform)
-}
-
-// describesPlatformEntry extends describesImage with nested indexes, since a runtime may
-// pull a platform image from one of them. The same artifact type filter applies, so a
-// referrer index is not mistaken for one.
-func describesPlatformEntry(desc gcrv1.Descriptor) bool {
-	if desc.MediaType.IsIndex() {
-		return isImageArtifactType(desc.ArtifactType) && hasKnownPlatform(desc.Platform)
-	}
-	return describesImage(desc)
 }
 
 // hasKnownPlatform accepts a missing platform and rejects the unknown marker that
@@ -128,13 +120,4 @@ func hasKnownPlatform(platform *gcrv1.Platform) bool {
 		return true
 	}
 	return platform.OS != unknownPlatform && platform.Architecture != unknownPlatform
-}
-
-func isImageArtifactType(artifactType string) bool {
-	switch artifactType {
-	case "", string(types.DockerConfigJSON), string(types.OCIConfigJSON):
-		return true
-	default:
-		return false
-	}
 }
