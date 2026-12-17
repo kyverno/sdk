@@ -6,6 +6,7 @@ import (
 	"github.com/google/cel-go/cel"
 	"github.com/kyverno/sdk/extensions/cel/compiler"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLib(t *testing.T) {
@@ -27,24 +28,26 @@ func Test_lib_LibraryName(t *testing.T) {
 
 func TestLibDeprecatedFunctionDocs(t *testing.T) {
 	base, err := compiler.NewBaseEnv()
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	env, err := base.Extend(Lib(Latest()))
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	funcs := env.Functions()
 
-	assert.Contains(t, funcs["sha1"].Description(), "Deprecated")
-	assert.Contains(t, funcs["sha1"].Description(), "sha256()")
+	deprecated := map[string]string{
+		"sha1":      "hash.sha256()",
+		"md5":       "hash.sha256()",
+		"hash.sha1": "hash.sha256()",
+		"hash.md5":  "hash.sha256()",
+	}
+	for name, replacement := range deprecated {
+		require.Contains(t, funcs, name)
+		assert.Contains(t, funcs[name].Description(), "Deprecated")
+		assert.Contains(t, funcs[name].Description(), replacement)
+	}
 
-	assert.Contains(t, funcs["md5"].Description(), "Deprecated")
-	assert.Contains(t, funcs["md5"].Description(), "sha256()")
-
-	assert.Contains(t, funcs["hash.sha1"].Description(), "Deprecated")
-	assert.Contains(t, funcs["hash.sha1"].Description(), "hash.sha256()")
-
-	assert.Contains(t, funcs["hash.md5"].Description(), "Deprecated")
-	assert.Contains(t, funcs["hash.md5"].Description(), "hash.sha256()")
-
-	assert.NotContains(t, funcs["sha256"].Description(), "Deprecated")
-	assert.NotContains(t, funcs["hash.sha256"].Description(), "Deprecated")
+	for _, name := range []string{"sha256", "hash.sha256"} {
+		require.Contains(t, funcs, name)
+		assert.NotContains(t, funcs[name].Description(), "Deprecated")
+	}
 }

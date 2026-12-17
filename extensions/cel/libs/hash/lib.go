@@ -75,13 +75,13 @@ func (c *lib) extendEnv(env *cel.Env) (*cel.Env, error) {
 	options := []cel.EnvOption{
 		cel.Function(
 			"sha1",
-			cel.FunctionDocs("Deprecated: sha1() is deprecated and will be removed in a future release; use sha256() instead."),
+			cel.FunctionDocs("Deprecated: sha1() is deprecated and will be removed in a future release; use hash.sha256() instead."),
 			buildSha1Overload("non_prefixed"),
 		),
 		cel.Function("sha256", buildSha256Overload("non_prefixed")),
 		cel.Function(
 			"md5",
-			cel.FunctionDocs("Deprecated: md5() is deprecated and will be removed in a future release; use sha256() instead."),
+			cel.FunctionDocs("Deprecated: md5() is deprecated and will be removed in a future release; use hash.sha256() instead."),
 			buildMd5Overload("non_prefixed"),
 		),
 	}
