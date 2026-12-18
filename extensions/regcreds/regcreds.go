@@ -46,6 +46,12 @@ var (
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
+		// Without this, Go keeps only 2 idle connections per host. ECR and its
+		// S3 layer buckets only speak HTTP/1.1, so a burst of concurrent
+		// fetches would otherwise redo TCP and TLS handshakes for all but two
+		// of them. go-containerregistry's remote.DefaultTransport uses the same
+		// value.
+		MaxIdleConnsPerHost: 50,
 	}
 )
 
