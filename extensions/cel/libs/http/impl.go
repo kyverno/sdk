@@ -77,6 +77,8 @@ func (c *impl) http_client_string(request, caBundle ref.Val) ref.Val {
 		if err != nil {
 			return types.NewErr("request failed: %v", err)
 		}
-		return c.NativeToValue(caRequest)
+		// wrap the client in Context, the native type registered for http.Context,
+		// so that get/post can be called on it
+		return c.NativeToValue(Context{ContextInterface: caRequest})
 	}
 }

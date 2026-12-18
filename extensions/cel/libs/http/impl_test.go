@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -333,8 +334,66 @@ func Test_impl_http_client_string(t *testing.T) {
 		"pem": pemExample,
 	})
 	assert.NoError(t, err)
-	reqProvider := out.Value().(*contextImpl)
-	assert.NotNil(t, reqProvider)
+	reqProvider, ok := out.Value().(Context)
+	assert.True(t, ok)
+	assert.IsType(t, &contextImpl{}, reqProvider.ContextInterface)
+}
+
+func Test_impl_http_client_string_get_and_post(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"method": %q}`, req.Method)
+	}))
+	defer srv.Close()
+	caBundle := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+
+	base, err := compiler.NewBaseEnv()
+	assert.NoError(t, err)
+
+	ctx := Context{&contextImpl{client: http.DefaultClient}}
+
+	env, err := base.Extend(
+		cel.Variable("caBundle", types.StringType),
+		cel.Variable("url", types.StringType),
+		Lib(&ctx, version.MajorMinor(1, 18), false),
+	)
+	assert.NoError(t, err)
+
+	tests := []struct {
+		expr    string
+		want    string
+		wantErr string
+	}{
+		{expr: `http.client(caBundle).get(url)`, want: "GET"},
+		{expr: `http.Client(caBundle).Get(url, {"Authorization": "Bearer token"})`, want: "GET"},
+		{expr: `http.client(caBundle).post(url, {"key": "value"})`, want: "POST"},
+		{expr: `http.Client(caBundle).Post(url, {"key": "value"}, {"Authorization": "Bearer token"})`, want: "POST"},
+		// without the CA bundle the test server's certificate is not trusted
+		{expr: `http.get(url)`, wantErr: "certificate"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.expr, func(t *testing.T) {
+			ast, issues := env.Compile(tt.expr)
+			assert.Nil(t, issues)
+			prog, err := env.Program(ast)
+			assert.NoError(t, err)
+
+			out, _, err := prog.Eval(map[string]any{
+				"caBundle": caBundle,
+				"url":      srv.URL,
+			})
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			if !assert.NoError(t, err) {
+				return
+			}
+			body := out.Value().(map[string]any)
+			assert.Equal(t, tt.want, body["method"])
+			assert.Equal(t, http.StatusOK, body["statusCode"])
+		})
+	}
 }
 
 func Test_impl_http_client_string_error(t *testing.T) {
