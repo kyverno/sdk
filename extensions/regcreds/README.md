@@ -43,3 +43,15 @@ A missing Secret is skipped, allowing later credential sources to run.
 Authorization failures, cancellation, and other lookup errors stop credential
 resolution. Explicit Secret references require a configured lister; an empty
 Secret list remains anonymous without one.
+
+## Amazon ECR credentials
+
+The `amazon` provider in `KeychainsForProviders` keeps ECR credentials in
+memory, per registry host, until 30 minutes before the token's `ExpiresAt` (or
+half the remaining lifetime for tokens with less than an hour left). When the
+expiry is not known, because ecr-login served the token from its file cache,
+the entry is kept for 3 hours. Concurrent lookups for the same registry share
+one AWS call. Errors, and stale tokens ecr-login returns after a failed AWS
+call, are not cached. The AWS config is loaded once per region and FIPS
+variant, so STS credentials are reused until the AWS SDK refreshes them. The
+cache is shared by all keychains the function returns.
