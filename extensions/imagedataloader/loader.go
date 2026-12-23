@@ -92,31 +92,53 @@ func (i *imagedatafetcher) FetchImageData(ctx context.Context, image string, opt
 	}
 	img.nameRef = ref
 
-	remoteImg, err := remote.Image(ref, img.remoteOpts...)
-	if err != nil {
-		return nil, err
-	}
-
-	img.Manifest, err = remoteImg.Manifest()
-	if err != nil {
-		return nil, err
-	}
-
-	// an attacker-authored config descriptor otherwise sizes this read
-	if img.Manifest.Config.Size > defaultPayloadLimit {
-		return nil, fmt.Errorf("config size %d exceeds %d", img.Manifest.Config.Size, defaultPayloadLimit)
-	}
-
-	img.ConfigData, err = remoteImg.ConfigFile()
-	if err != nil {
-		return nil, err
-	}
-
+	// fetch the descriptor rather than the image: remote.Image resolves an index down to a
+	// single platform, whereas a descriptor leaves the index intact.
 	desc, err := remote.Get(ref, img.remoteOpts...)
 	if err != nil {
 		return nil, err
 	}
 	img.desc = desc
+
+	// error returned means no image index
+	imgIndex, _ := desc.ImageIndex()
+	if imgIndex != nil {
+		img.Platforms, img.PlatformsOmitted, err = platformDescriptors(ref, imgIndex)
+		if err != nil {
+			return nil, err
+		}
+		imgIndexBytes, err := imgIndex.RawManifest()
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(imgIndexBytes, &img.ImageIndex); err != nil {
+			return nil, err
+		}
+	}
+
+	// an index holding a single image resolves to it; one holding several is kept as an
+	// index, with Manifest and ConfigData left empty.
+	remoteImg, hasImageMetadata, err := imageForDescriptor(desc)
+	if err != nil {
+		return nil, err
+	}
+
+	if hasImageMetadata {
+		img.Manifest, err = remoteImg.Manifest()
+		if err != nil {
+			return nil, err
+		}
+
+		// an attacker-authored config descriptor otherwise sizes this read
+		if img.Manifest.Config.Size > defaultPayloadLimit {
+			return nil, fmt.Errorf("config size %d exceeds %d", img.Manifest.Config.Size, defaultPayloadLimit)
+		}
+
+		img.ConfigData, err = remoteImg.ConfigFile()
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	if len(img.Digest) == 0 {
 		img.Digest = desc.Digest.String()
@@ -126,18 +148,6 @@ func (i *imagedatafetcher) FetchImageData(ctx context.Context, image string, opt
 		img.ResolvedImage = fmt.Sprintf("%s:%s@%s", ref.Context().Name(), img.Tag, img.Digest)
 	} else {
 		img.ResolvedImage = fmt.Sprintf("%s@%s", ref.Context().Name(), img.Digest)
-	}
-
-	// error returned means no image index
-	imgIndex, _ := desc.ImageIndex()
-	if imgIndex != nil {
-		imgIndexBytes, err := imgIndex.RawManifest()
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(imgIndexBytes, &img.ImageIndex); err != nil {
-			return nil, err
-		}
 	}
 
 	return &img, nil
@@ -173,6 +183,13 @@ type ImageDescriptor struct {
 	ImageIndex     any               `json:"imageIndex,omitempty"`
 	Manifest       *gcrv1.Manifest   `json:"manifest,omitempty"`
 	ConfigData     *gcrv1.ConfigFile `json:"config,omitempty"`
+	// Platforms lists the entries of an image index that a runtime may pull, in index
+	// order. It is set whenever the reference resolves to an index, and is nil for a plain
+	// manifest, or when PlatformsOmitted says why the list was left out.
+	Platforms []PlatformDescriptor `json:"platforms,omitempty"`
+	// PlatformsOmitted explains why Platforms is empty for an index that has entries: the
+	// index exceeds the number of entries listed. The index itself still loads.
+	PlatformsOmitted string `json:"platformsOmitted,omitempty"`
 }
 
 type referrerData struct {
