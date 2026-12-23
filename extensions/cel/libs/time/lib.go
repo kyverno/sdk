@@ -59,7 +59,8 @@ func (c *lib) CompileOptions() []cel.EnvOption {
 					cron += strconv.Itoa(ts.Hour()) + " "
 					cron += strconv.Itoa(ts.Day()) + " "
 					cron += strconv.Itoa(int(ts.Month())) + " "
-					cron += strconv.Itoa(int(ts.Weekday()))
+					// cron matches either day field when both are set, so leave the weekday open
+					cron += "*"
 					return e.CELTypeAdapter().NativeToValue(cron)
 				})))
 

@@ -96,7 +96,7 @@ func Test_time_toCron(t *testing.T) {
 		assert.NotNil(t, out)
 
 		got := out.Value().(string)
-		expected := "30 15 2 1 4"
+		expected := "30 15 2 1 *"
 		assert.Equal(t, expected, got)
 	})
 }
