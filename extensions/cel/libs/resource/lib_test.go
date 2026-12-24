@@ -72,3 +72,17 @@ func TestLib_ReadOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestLib_ListItemsAreIterable(t *testing.T) {
+	for _, namespace := range []string{"", "default"} {
+		base, err := compiler.NewBaseEnv()
+		assert.NoError(t, err)
+		env, err := base.Extend(cel.Variable("resource", ContextType), Lib(nil, namespace, version.MajorMinor(1, 18), false))
+		assert.NoError(t, err)
+		_, issues := env.Compile(`resource.List("v1", "pods", "default").items.all(p, p.metadata.name != "")`)
+		if namespace != "" {
+			_, issues = env.Compile(`resource.List("v1", "pods").items.all(p, p.metadata.name != "")`)
+		}
+		assert.NoError(t, issues.Err(), "namespace %q", namespace)
+	}
+}

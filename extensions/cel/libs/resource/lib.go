@@ -78,25 +78,25 @@ func (l *lib) namespacedEnv(env *cel.Env) (*cel.Env, error) {
 			cel.MemberOverload(
 				fmt.Sprintf("resource_list_string_string_%s", suffix),
 				[]*cel.Type{ContextType, types.StringType, types.StringType},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.list_resources_string_string),
 			),
 			cel.MemberOverload(
 				fmt.Sprintf("resource_list_string_string_map_%s", suffix),
 				[]*cel.Type{ContextType, types.StringType, types.StringType, types.NewMapType(types.StringType, types.StringType)},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.list_resources_string_string_map),
 			),
 			cel.MemberOverload(
 				fmt.Sprintf("list_resources_gvr_%s", suffix),
 				[]*cel.Type{ContextType, GVRType},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.list_resources_gvr),
 			),
 			cel.MemberOverload(
 				fmt.Sprintf("list_resources_gvr_map_%s", suffix),
 				[]*cel.Type{ContextType, GVRType, types.NewMapType(types.StringType, types.StringType)},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.list_resources_gvr_map),
 			),
 		}
@@ -106,13 +106,13 @@ func (l *lib) namespacedEnv(env *cel.Env) (*cel.Env, error) {
 			cel.MemberOverload(
 				fmt.Sprintf("resource_get_string_string_string_%s", suffix),
 				[]*cel.Type{ContextType, types.StringType, types.StringType, types.StringType},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.get_resource_string_string_string),
 			),
 			cel.MemberOverload(
 				fmt.Sprintf("resource_get_gvr_string_%s", suffix),
 				[]*cel.Type{ContextType, GVRType, types.StringType},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.get_resources_gvr_string),
 			),
 		}
@@ -122,7 +122,7 @@ func (l *lib) namespacedEnv(env *cel.Env) (*cel.Env, error) {
 			cel.MemberOverload(
 				fmt.Sprintf("resource_post_string_string_map_%s", suffix),
 				[]*cel.Type{ContextType, types.StringType, types.StringType, types.NewMapType(types.StringType, types.AnyType)},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.post_resource_string_string_map),
 			),
 		}
@@ -172,25 +172,25 @@ func (l *lib) clusterEnv(env *cel.Env) (*cel.Env, error) {
 			cel.MemberOverload(
 				fmt.Sprintf("resource_list_string_string_string_%s", suffix),
 				[]*cel.Type{ContextType, types.StringType, types.StringType, types.StringType},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.list_resources_string_string_string),
 			),
 			cel.MemberOverload(
 				fmt.Sprintf("resource_list_string_string_string_map_%s", suffix),
 				[]*cel.Type{ContextType, types.StringType, types.StringType, types.StringType, types.NewMapType(types.StringType, types.StringType)},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.list_resources_string_string_string_map),
 			),
 			cel.MemberOverload(
 				fmt.Sprintf("list_resources_gvr_string_%s", suffix),
 				[]*cel.Type{ContextType, GVRType, types.StringType},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.list_resources_gvr_string),
 			),
 			cel.MemberOverload(
 				fmt.Sprintf("list_resources_gvr_string_map_%s", suffix),
 				[]*cel.Type{ContextType, GVRType, types.StringType, types.NewMapType(types.StringType, types.StringType)},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.list_resources_gvr_string_map),
 			),
 		}
@@ -200,13 +200,13 @@ func (l *lib) clusterEnv(env *cel.Env) (*cel.Env, error) {
 			cel.MemberOverload(
 				fmt.Sprintf("resource_get_string_string_string_string_%s", suffix),
 				[]*cel.Type{ContextType, types.StringType, types.StringType, types.StringType, types.StringType},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.get_resource_string_string_string_string),
 			),
 			cel.MemberOverload(
 				fmt.Sprintf("resource_get_gvr_string_string_%s", suffix),
 				[]*cel.Type{ContextType, GVRType, types.StringType, types.StringType},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.get_resources_gvr_string_string),
 			),
 		}
@@ -216,13 +216,13 @@ func (l *lib) clusterEnv(env *cel.Env) (*cel.Env, error) {
 			cel.MemberOverload(
 				fmt.Sprintf("resource_post_string_string_string_map_%s", suffix),
 				[]*cel.Type{ContextType, types.StringType, types.StringType, types.StringType, types.NewMapType(types.StringType, types.AnyType)},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.post_resource_string_string_string_map),
 			),
 			cel.MemberOverload(
 				fmt.Sprintf("resource_post_string_string_map_%s", suffix),
 				[]*cel.Type{ContextType, types.StringType, types.StringType, types.NewMapType(types.StringType, types.AnyType)},
-				types.NewMapType(types.StringType, types.AnyType),
+				types.NewMapType(types.StringType, types.DynType),
 				cel.FunctionBinding(impl.post_resource_string_string_map),
 			),
 		}
